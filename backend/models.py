@@ -94,6 +94,22 @@ class Scan(BaseDocument):
 
 
 
+class User(BaseModel):
+    user_id: str
+    email: str
+    name: str
+    picture: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class UserSession(BaseModel):
+    user_id: str
+    session_token: str
+    expires_at: datetime
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+
 class Schedule(BaseDocument):
     """Daily scheduled scan config."""
     name: str

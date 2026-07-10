@@ -12,12 +12,13 @@ from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field
 
+from auth import exchange_session_id, resolve_user, upsert_user_and_session
 from exporters import build_excel, build_pdf
 from models import (
     FilingMatch,
@@ -69,10 +70,11 @@ app = FastAPI(title="Filings Scanner", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
+    allow_origin_regex=".*",
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
 )
 
 
@@ -97,11 +99,17 @@ DEFAULT_KEYWORDS = [
 
 
 async def _seed_defaults(db) -> None:
-    existing = await db.keyword_sets.find_one({"name": "Default"})
+    """No-op — keyword sets are now per-user, created on first login."""
+    return
+
+
+async def _ensure_user_defaults(db, user_id: str) -> None:
+    existing = await db.keyword_sets.find_one({"user_id": user_id, "name": "Default"})
     if not existing:
         ks = KeywordSet(name="Default", keywords=DEFAULT_KEYWORDS)
-        await db.keyword_sets.insert_one(ks.to_mongo())
-        log.info("Seeded Default keyword set")
+        doc = ks.to_mongo()
+        doc["user_id"] = user_id
+        await db.keyword_sets.insert_one(doc)
 
 
 # ---- Request/response schemas ---------------------------------------------
@@ -181,30 +189,79 @@ async def health():
     return {"status": "ok", "time": utcnow().isoformat()}
 
 
+# ---- Routes: auth ---------------------------------------------------------
+
+
+class SessionExchangeIn(BaseModel):
+    session_id: str
+
+
+@app.post("/api/auth/session")
+async def auth_session(body: SessionExchangeIn, request: Request, response: Response):
+    """Exchange Emergent session_id for a session_token, set httpOnly cookie."""
+    db = request.app.state.db
+    user_data = await exchange_session_id(body.session_id)
+    user, token, expires_at = await upsert_user_and_session(db, user_data)
+    await _ensure_user_defaults(db, user["user_id"])
+    response.set_cookie(
+        key="session_token",
+        value=token,
+        max_age=7 * 24 * 60 * 60,
+        expires=int(expires_at.timestamp()),
+        path="/",
+        httponly=True,
+        secure=True,
+        samesite="none",
+    )
+    return {"user": {"user_id": user["user_id"], "email": user["email"], "name": user["name"], "picture": user.get("picture")}}
+
+
+@app.get("/api/auth/me")
+async def auth_me(user: dict = Depends(resolve_user)):
+    return {"user_id": user["user_id"], "email": user["email"], "name": user["name"], "picture": user.get("picture")}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    """Clear cookie + delete session server-side."""
+    db = request.app.state.db
+    token = request.cookies.get("session_token")
+    if not token:
+        auth_hdr = request.headers.get("authorization") or ""
+        if auth_hdr.lower().startswith("bearer "):
+            token = auth_hdr.split(" ", 1)[1].strip()
+    if token:
+        await db.user_sessions.delete_many({"session_token": token})
+    response.delete_cookie("session_token", path="/", samesite="none", secure=True)
+    return {"ok": True}
+
+
 # ---- Routes: keyword sets -------------------------------------------------
 
 
 @app.get("/api/keyword-sets")
-async def list_keyword_sets():
+async def list_keyword_sets(user: dict = Depends(resolve_user)):
     db = app.state.db
-    docs = await db.keyword_sets.find().sort("created_at", -1).to_list(200)
+    docs = await db.keyword_sets.find({"user_id": user["user_id"]}).sort("created_at", -1).to_list(200)
     return [_serialize(d) for d in docs]
 
 
 @app.post("/api/keyword-sets")
-async def create_keyword_set(body: KeywordSetIn):
+async def create_keyword_set(body: KeywordSetIn, user: dict = Depends(resolve_user)):
     db = app.state.db
     ks = KeywordSet(name=body.name.strip(), keywords=[k.strip() for k in body.keywords if k.strip()])
-    r = await db.keyword_sets.insert_one(ks.to_mongo())
-    doc = await db.keyword_sets.find_one({"_id": r.inserted_id})
-    return _serialize(doc)
+    doc = ks.to_mongo()
+    doc["user_id"] = user["user_id"]
+    r = await db.keyword_sets.insert_one(doc)
+    d = await db.keyword_sets.find_one({"_id": r.inserted_id})
+    return _serialize(d)
 
 
 @app.put("/api/keyword-sets/{ks_id}")
-async def update_keyword_set(ks_id: str, body: KeywordSetIn):
+async def update_keyword_set(ks_id: str, body: KeywordSetIn, user: dict = Depends(resolve_user)):
     db = app.state.db
     r = await db.keyword_sets.update_one(
-        {"_id": _oid(ks_id)},
+        {"_id": _oid(ks_id), "user_id": user["user_id"]},
         {"$set": {
             "name": body.name.strip(),
             "keywords": [k.strip() for k in body.keywords if k.strip()],
@@ -212,14 +269,14 @@ async def update_keyword_set(ks_id: str, body: KeywordSetIn):
     )
     if r.matched_count == 0:
         raise HTTPException(404, "not found")
-    doc = await db.keyword_sets.find_one({"_id": _oid(ks_id)})
+    doc = await db.keyword_sets.find_one({"_id": _oid(ks_id), "user_id": user["user_id"]})
     return _serialize(doc)
 
 
 @app.delete("/api/keyword-sets/{ks_id}")
-async def delete_keyword_set(ks_id: str):
+async def delete_keyword_set(ks_id: str, user: dict = Depends(resolve_user)):
     db = app.state.db
-    await db.keyword_sets.delete_one({"_id": _oid(ks_id)})
+    await db.keyword_sets.delete_one({"_id": _oid(ks_id), "user_id": user["user_id"]})
     return {"ok": True}
 
 
@@ -227,39 +284,41 @@ async def delete_keyword_set(ks_id: str):
 
 
 @app.get("/api/watchlists")
-async def list_watchlists():
+async def list_watchlists(user: dict = Depends(resolve_user)):
     db = app.state.db
-    docs = await db.watchlists.find().sort("created_at", -1).to_list(200)
+    docs = await db.watchlists.find({"user_id": user["user_id"]}).sort("created_at", -1).to_list(200)
     return [_serialize(d) for d in docs]
 
 
 @app.post("/api/watchlists")
-async def create_watchlist(body: WatchlistIn):
+async def create_watchlist(body: WatchlistIn, user: dict = Depends(resolve_user)):
     db = app.state.db
     wl = Watchlist(name=body.name.strip(), companies=[])
-    r = await db.watchlists.insert_one(wl.to_mongo())
-    doc = await db.watchlists.find_one({"_id": r.inserted_id})
-    return _serialize(doc)
+    doc = wl.to_mongo()
+    doc["user_id"] = user["user_id"]
+    r = await db.watchlists.insert_one(doc)
+    d = await db.watchlists.find_one({"_id": r.inserted_id})
+    return _serialize(d)
 
 
 @app.delete("/api/watchlists/{wl_id}")
-async def delete_watchlist(wl_id: str):
+async def delete_watchlist(wl_id: str, user: dict = Depends(resolve_user)):
     db = app.state.db
-    await db.watchlists.delete_one({"_id": _oid(wl_id)})
+    await db.watchlists.delete_one({"_id": _oid(wl_id), "user_id": user["user_id"]})
     return {"ok": True}
 
 
 @app.get("/api/watchlists/{wl_id}")
-async def get_watchlist(wl_id: str):
+async def get_watchlist(wl_id: str, user: dict = Depends(resolve_user)):
     db = app.state.db
-    doc = await db.watchlists.find_one({"_id": _oid(wl_id)})
+    doc = await db.watchlists.find_one({"_id": _oid(wl_id), "user_id": user["user_id"]})
     if not doc:
         raise HTTPException(404, "not found")
     return _serialize(doc)
 
 
 @app.post("/api/watchlists/{wl_id}/companies")
-async def add_company(wl_id: str, body: CompanyIn):
+async def add_company(wl_id: str, body: CompanyIn, user: dict = Depends(resolve_user)):
     if not body.bse_code and not body.nse_symbol:
         raise HTTPException(400, "At least one of bse_code or nse_symbol is required.")
     db = app.state.db
@@ -269,19 +328,19 @@ async def add_company(wl_id: str, body: CompanyIn):
         nse_symbol=(body.nse_symbol or "").strip().upper() or None,
     ).model_dump()
     r = await db.watchlists.update_one(
-        {"_id": _oid(wl_id)},
+        {"_id": _oid(wl_id), "user_id": user["user_id"]},
         {"$push": {"companies": company}},
     )
     if r.matched_count == 0:
         raise HTTPException(404, "watchlist not found")
-    doc = await db.watchlists.find_one({"_id": _oid(wl_id)})
+    doc = await db.watchlists.find_one({"_id": _oid(wl_id), "user_id": user["user_id"]})
     return _serialize(doc)
 
 
 @app.delete("/api/watchlists/{wl_id}/companies/{index}")
-async def delete_company(wl_id: str, index: int):
+async def delete_company(wl_id: str, index: int, user: dict = Depends(resolve_user)):
     db = app.state.db
-    doc = await db.watchlists.find_one({"_id": _oid(wl_id)})
+    doc = await db.watchlists.find_one({"_id": _oid(wl_id), "user_id": user["user_id"]})
     if not doc:
         raise HTTPException(404, "watchlist not found")
     companies = doc.get("companies") or []
@@ -289,20 +348,20 @@ async def delete_company(wl_id: str, index: int):
         raise HTTPException(400, "bad index")
     companies.pop(index)
     await db.watchlists.update_one(
-        {"_id": _oid(wl_id)}, {"$set": {"companies": companies}}
+        {"_id": _oid(wl_id), "user_id": user["user_id"]}, {"$set": {"companies": companies}}
     )
-    doc = await db.watchlists.find_one({"_id": _oid(wl_id)})
+    doc = await db.watchlists.find_one({"_id": _oid(wl_id), "user_id": user["user_id"]})
     return _serialize(doc)
 
 
-async def _build_watchlist_map(db, watchlist_ids: List[str]) -> Dict[str, List[str]]:
+async def _build_watchlist_map(db, user_id: str, watchlist_ids: List[str]) -> Dict[str, List[str]]:
     """Return dict mapping "BSE:<code>" or "NSE:<symbol>" -> [watchlist names]."""
     result: Dict[str, List[str]] = {}
     if not watchlist_ids:
-        docs = await db.watchlists.find().to_list(500)
+        docs = await db.watchlists.find({"user_id": user_id}).to_list(500)
     else:
         oids = [_oid(x) for x in watchlist_ids]
-        docs = await db.watchlists.find({"_id": {"$in": oids}}).to_list(500)
+        docs = await db.watchlists.find({"_id": {"$in": oids}, "user_id": user_id}).to_list(500)
     for wl in docs:
         for c in wl.get("companies") or []:
             if c.get("bse_code"):
@@ -316,25 +375,25 @@ async def _build_watchlist_map(db, watchlist_ids: List[str]) -> Dict[str, List[s
 
 
 @app.get("/api/scans")
-async def list_scans():
+async def list_scans(user: dict = Depends(resolve_user)):
     db = app.state.db
     docs = await db.scans.find(
-        {}, {"matches": 0}
+        {"user_id": user["user_id"]}, {"matches": 0, "deep_dives": 0}
     ).sort("started_at", -1).to_list(200)
     return [_serialize(d) for d in docs]
 
 
 @app.get("/api/scans/{scan_id}")
-async def get_scan(scan_id: str):
+async def get_scan(scan_id: str, user: dict = Depends(resolve_user)):
     db = app.state.db
-    doc = await db.scans.find_one({"_id": _oid(scan_id)})
+    doc = await db.scans.find_one({"_id": _oid(scan_id), "user_id": user["user_id"]})
     if not doc:
         raise HTTPException(404, "not found")
     return _serialize(doc)
 
 
 @app.delete("/api/scans/{scan_id}")
-async def delete_scan(scan_id: str):
+async def delete_scan(scan_id: str, user: dict = Depends(resolve_user)):
     db = app.state.db
     # Cancel if running
     ev = app.state.scan_cancels.get(scan_id)
@@ -344,24 +403,29 @@ async def delete_scan(scan_id: str):
     if task:
         task.cancel()
     app.state.scan_cancels.pop(scan_id, None)
-    await db.scans.delete_one({"_id": _oid(scan_id)})
+    await db.scans.delete_one({"_id": _oid(scan_id), "user_id": user["user_id"]})
     return {"ok": True}
 
 
 @app.post("/api/scans/{scan_id}/name")
-async def rename_scan(scan_id: str, body: ScanNameIn):
+async def rename_scan(scan_id: str, body: ScanNameIn, user: dict = Depends(resolve_user)):
     db = app.state.db
     r = await db.scans.update_one(
-        {"_id": _oid(scan_id)}, {"$set": {"name": body.name.strip()}}
+        {"_id": _oid(scan_id), "user_id": user["user_id"]},
+        {"$set": {"name": body.name.strip()}},
     )
     if r.matched_count == 0:
         raise HTTPException(404, "not found")
-    doc = await db.scans.find_one({"_id": _oid(scan_id)})
+    doc = await db.scans.find_one({"_id": _oid(scan_id), "user_id": user["user_id"]})
     return _serialize(doc)
 
 
 @app.post("/api/scans/{scan_id}/cancel")
-async def cancel_scan(scan_id: str):
+async def cancel_scan(scan_id: str, user: dict = Depends(resolve_user)):
+    db = app.state.db
+    doc = await db.scans.find_one({"_id": _oid(scan_id), "user_id": user["user_id"]}, {"_id": 1})
+    if not doc:
+        raise HTTPException(404, "not found")
     ev = app.state.scan_cancels.get(scan_id)
     if not ev:
         raise HTTPException(404, "no running scan")
@@ -370,7 +434,7 @@ async def cancel_scan(scan_id: str):
 
 
 @app.post("/api/scans")
-async def start_scan(body: ScanStartIn):
+async def start_scan(body: ScanStartIn, user: dict = Depends(resolve_user)):
     if body.source not in ("BSE", "NSE_INSIDER"):
         raise HTTPException(400, "source must be 'BSE' or 'NSE_INSIDER'")
     _iso_ok(body.from_date)
@@ -380,6 +444,7 @@ async def start_scan(body: ScanStartIn):
     if any(t for t in app.state.scan_tasks.values() if not t.done()):
         raise HTTPException(409, "another scan is already running")
     doc = await _launch_scan(
+        user_id=user["user_id"],
         source=body.source,
         from_date=body.from_date,
         to_date=body.to_date,
@@ -394,6 +459,7 @@ async def start_scan(body: ScanStartIn):
 
 async def _launch_scan(
     *,
+    user_id: str,
     source: str,
     from_date: str,
     to_date: str,
@@ -416,10 +482,11 @@ async def _launch_scan(
         status="running",
     )
     doc = scan.to_mongo()
+    doc["user_id"] = user_id
     r = await db.scans.insert_one(doc)
     scan_id = str(r.inserted_id)
 
-    wl_map = await _build_watchlist_map(db, watchlist_ids)
+    wl_map = await _build_watchlist_map(db, user_id, watchlist_ids)
     cancel_event = asyncio.Event()
     app.state.scan_cancels[scan_id] = cancel_event
 
@@ -468,6 +535,9 @@ async def _launch_scan(
                         "last_scan_id": scan_id,
                     }},
                 )
+            # Kick off 3-month per-company deep-dives for every watchlist-flagged company.
+            if status == "completed":
+                asyncio.create_task(_run_deep_dives(scan_id))
         except asyncio.CancelledError:
             await db.scans.update_one(
                 {"_id": _oid(scan_id)},
@@ -494,9 +564,9 @@ async def _launch_scan(
 
 
 @app.get("/api/scans/{scan_id}/export/excel")
-async def export_excel(scan_id: str):
+async def export_excel(scan_id: str, user: dict = Depends(resolve_user)):
     db = app.state.db
-    doc = await db.scans.find_one({"_id": _oid(scan_id)})
+    doc = await db.scans.find_one({"_id": _oid(scan_id), "user_id": user["user_id"]})
     if not doc:
         raise HTTPException(404, "not found")
     payload = build_excel(_serialize(doc))
@@ -509,13 +579,45 @@ async def export_excel(scan_id: str):
 
 
 @app.get("/api/scans/{scan_id}/export/pdf")
-async def export_pdf(scan_id: str):
+async def export_pdf(scan_id: str, user: dict = Depends(resolve_user)):
     db = app.state.db
-    doc = await db.scans.find_one({"_id": _oid(scan_id)})
+    doc = await db.scans.find_one({"_id": _oid(scan_id), "user_id": user["user_id"]})
     if not doc:
         raise HTTPException(404, "not found")
     payload = build_pdf(_serialize(doc))
     filename = _safe_filename(doc.get("name") or f"scan_{scan_id}") + ".pdf"
+    return StreamingResponse(
+        io.BytesIO(payload),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/scans/{scan_id}/deep-dive/{idx}/pdf")
+async def export_deep_dive_pdf(scan_id: str, idx: int, user: dict = Depends(resolve_user)):
+    """Per-company 3-month PDF stored as a nested deep_dive doc on the parent scan."""
+    db = app.state.db
+    doc = await db.scans.find_one({"_id": _oid(scan_id), "user_id": user["user_id"]})
+    if not doc:
+        raise HTTPException(404, "not found")
+    dives = doc.get("deep_dives") or []
+    if idx < 0 or idx >= len(dives):
+        raise HTTPException(404, "deep dive not found")
+    dive = dives[idx]
+    # Build a mini-scan payload for build_pdf
+    payload = build_pdf({
+        "name": f"{dive.get('company_name','company')} · 3-month deep-dive",
+        "source": dive.get("source"),
+        "from_date": dive.get("from_date"),
+        "to_date": dive.get("to_date"),
+        "keywords": dive.get("keywords") or [],
+        "matches_count": len(dive.get("matches") or []),
+        "total_filings": dive.get("total_filings") or 0,
+        "matches": dive.get("matches") or [],
+    })
+    filename = _safe_filename(
+        f"{dive.get('company_name','company')}_3mo_{dive.get('source','')}"
+    ) + ".pdf"
     return StreamingResponse(
         io.BytesIO(payload),
         media_type="application/pdf",
@@ -549,12 +651,12 @@ DEMO_COMPANIES = [
 
 
 @app.post("/api/dev/seed-demo")
-async def seed_demo(source: str = Query("BSE")):
+async def seed_demo(source: str = Query("BSE"), user: dict = Depends(resolve_user)):
     """Seed a completed scan with synthetic matches for UI/testing."""
     db = app.state.db
     if source not in ("BSE", "NSE_INSIDER"):
         raise HTTPException(400, "source must be BSE or NSE_INSIDER")
-    wl_map = await _build_watchlist_map(db, [])
+    wl_map = await _build_watchlist_map(db, user["user_id"], [])
     matches: list[dict] = []
     keywords = ["warrant", "preferential issue", "buyback", "QIP", "insider trading"]
     for name, bse_code, nse_sym, headline in DEMO_COMPANIES:
@@ -594,9 +696,200 @@ async def seed_demo(source: str = Query("BSE")):
         finished_at=utcnow(),
         matches=[FilingMatch(**m) for m in matches],
     )
-    r = await db.scans.insert_one(scan.to_mongo())
+    doc_data = scan.to_mongo()
+    doc_data["user_id"] = user["user_id"]
+    # Attach demo deep-dives for any watchlist-highlighted company
+    dives = []
+    for m in matches:
+        if m["in_watchlist"]:
+            dives.append({
+                "company_name": m["company_name"],
+                "scrip_code": m.get("scrip_code"),
+                "nse_symbol": m.get("nse_symbol"),
+                "source": source,
+                "from_date": (utcnow().date() - timedelta(days=90)).isoformat(),
+                "to_date": utcnow().date().isoformat(),
+                "keywords": keywords,
+                "total_filings": 8,
+                "matches": [{
+                    **m,
+                    "headline": f"[demo] {m['headline']} — earlier filing snapshot",
+                    "filing_date": (utcnow().date() - timedelta(days=30)).isoformat(),
+                }],
+                "status": "completed",
+                "finished_at": utcnow(),
+            })
+    if dives:
+        doc_data["deep_dives"] = dives
+    r = await db.scans.insert_one(doc_data)
     doc = await db.scans.find_one({"_id": r.inserted_id})
     return _serialize(doc)
+
+
+async def _run_deep_dives(scan_id: str) -> None:
+    """After a scan completes, for each watchlist-flagged company, run a
+    3-month per-company scan and attach it as a nested deep_dive doc on the
+    parent scan. Uses the same keyword configuration."""
+    db = app.state.db
+    scan = await db.scans.find_one({"_id": _oid(scan_id)})
+    if not scan:
+        return
+    matches = scan.get("matches") or []
+    keywords = scan.get("keywords") or []
+    source = scan.get("source")
+    # unique watchlist companies from this scan's matches
+    seen: set[str] = set()
+    targets: list[dict] = []
+    for m in matches:
+        if not m.get("in_watchlist"):
+            continue
+        code = m.get("scrip_code") or m.get("nse_symbol") or ""
+        key = f"{source}:{code}".upper()
+        if not code or key in seen:
+            continue
+        seen.add(key)
+        targets.append({
+            "company_name": m.get("company_name"),
+            "scrip_code": m.get("scrip_code"),
+            "nse_symbol": m.get("nse_symbol"),
+        })
+    if not targets:
+        return
+    log.info("scan %s → running %d deep-dives", scan_id, len(targets))
+    to_d = datetime.now(IST).date()
+    from_d = to_d - timedelta(days=90)
+    for tgt in targets:
+        try:
+            dive_matches = await _scan_company_window(
+                source=source,
+                from_date=from_d.isoformat(),
+                to_date=to_d.isoformat(),
+                keywords=keywords,
+                scrip_code=tgt.get("scrip_code"),
+                nse_symbol=tgt.get("nse_symbol"),
+            )
+        except Exception as e:
+            log.exception("deep-dive failed for %s: %s", tgt.get("company_name"), e)
+            dive_matches = []
+        dive_doc = {
+            **tgt,
+            "source": source,
+            "from_date": from_d.isoformat(),
+            "to_date": to_d.isoformat(),
+            "keywords": keywords,
+            "total_filings": len(dive_matches),
+            "matches": dive_matches,
+            "status": "completed",
+            "finished_at": utcnow(),
+        }
+        await db.scans.update_one(
+            {"_id": _oid(scan_id)}, {"$push": {"deep_dives": dive_doc}}
+        )
+    log.info("scan %s → deep-dives complete", scan_id)
+
+
+async def _scan_company_window(
+    *,
+    source: str,
+    from_date: str,
+    to_date: str,
+    keywords: List[str],
+    scrip_code: Optional[str],
+    nse_symbol: Optional[str],
+) -> list[dict]:
+    """Fetch filings for one company across [from,to] and return matched rows."""
+    from scanner.engine import _compile_patterns, _match_all, _extract_snippet  # type: ignore
+    from scanner import bse as bse_mod
+    from scanner.http_client import get_bse_client
+
+    patterns = _compile_patterns(keywords)
+    results: list[dict] = []
+
+    if source == "BSE" and scrip_code:
+        # Iterate BSE filings for this scrip only. Reuse fetch_page but with strScrip set.
+        client = get_bse_client()
+
+        async def fetch_all():
+            page = 1
+            while True:
+                params = {
+                    "pageno": page,
+                    "strCat": "-1",
+                    "strPrevDate": from_date.replace("-", ""),
+                    "strScrip": scrip_code,
+                    "strSearch": "P",
+                    "strToDate": to_date.replace("-", ""),
+                    "strType": "C",
+                    "subcategory": "-1",
+                }
+                r = await client.get(
+                    "https://api.bseindia.com/BseIndiaAPI/api/AnnGetData/w",
+                    params=params,
+                )
+                if r.status_code != 200:
+                    return
+                try:
+                    data = r.json()
+                except Exception:
+                    return
+                if not isinstance(data, dict):
+                    return
+                rows = data.get("Table") or []
+                for row in rows:
+                    yield row
+                total = 0
+                if data.get("Table1"):
+                    total = int(data["Table1"][0].get("ROWCNT", 0) or 0)
+                if page * 50 >= total:
+                    return
+                page += 1
+
+        async for row in fetch_all():
+            norm = bse_mod.normalize(row)
+            combined = f"{norm['headline']} {norm.get('extra_text','')}"
+            hits, snippet = _match_all(combined, patterns)
+            if not hits and norm.get("pdf_url"):
+                text = await bse_mod.fetch_pdf_text(norm["pdf_url"], client)
+                if text:
+                    hits, snippet = _match_all(text, patterns)
+            if hits:
+                results.append({
+                    "company_name": norm["company_name"],
+                    "scrip_code": norm.get("scrip_code"),
+                    "nse_symbol": None,
+                    "headline": norm["headline"],
+                    "filing_date": norm.get("filing_date"),
+                    "pdf_url": norm.get("pdf_url"),
+                    "matched_keywords": hits,
+                    "snippet": snippet,
+                    "source": "BSE",
+                    "in_watchlist": True,
+                    "watchlist_names": [],
+                })
+    elif source == "NSE_INSIDER" and nse_symbol:
+        # NSE insider API returns per-window; filter by symbol client-side
+        from scanner import nse as nse_mod
+        async for row in nse_mod.iter_filings(from_date, to_date):
+            norm = nse_mod.normalize(row)
+            if (norm.get("nse_symbol") or "").upper() != nse_symbol.upper():
+                continue
+            combined = f"{norm['headline']} {norm.get('extra_text','')}"
+            hits, snippet = _match_all(combined, patterns)
+            if hits:
+                results.append({
+                    "company_name": norm["company_name"],
+                    "scrip_code": None,
+                    "nse_symbol": norm.get("nse_symbol"),
+                    "headline": norm["headline"],
+                    "filing_date": norm.get("filing_date"),
+                    "pdf_url": norm.get("pdf_url"),
+                    "matched_keywords": hits,
+                    "snippet": snippet,
+                    "source": "NSE_INSIDER",
+                    "in_watchlist": True,
+                    "watchlist_names": [],
+                })
+    return results
 
 
 # ---- Schedules ---------------------------------------------------------
@@ -649,14 +942,14 @@ def _next_run(time_ist: str, last_run_at: Optional[str | datetime]) -> datetime:
 
 
 @app.get("/api/schedules")
-async def list_schedules():
+async def list_schedules(user: dict = Depends(resolve_user)):
     db = app.state.db
-    docs = await db.schedules.find().sort("created_at", -1).to_list(200)
+    docs = await db.schedules.find({"user_id": user["user_id"]}).sort("created_at", -1).to_list(200)
     return [_serialize_schedule(d) for d in docs]
 
 
 @app.post("/api/schedules")
-async def create_schedule(body: ScheduleIn):
+async def create_schedule(body: ScheduleIn, user: dict = Depends(resolve_user)):
     db = app.state.db
     if body.source not in ("BSE", "NSE_INSIDER"):
         raise HTTPException(400, "source must be 'BSE' or 'NSE_INSIDER'")
@@ -675,17 +968,19 @@ async def create_schedule(body: ScheduleIn):
         time_ist=body.time_ist,
         enabled=body.enabled,
     )
-    r = await db.schedules.insert_one(sched.to_mongo())
-    doc = await db.schedules.find_one({"_id": r.inserted_id})
-    return _serialize_schedule(doc)
+    doc = sched.to_mongo()
+    doc["user_id"] = user["user_id"]
+    r = await db.schedules.insert_one(doc)
+    d = await db.schedules.find_one({"_id": r.inserted_id})
+    return _serialize_schedule(d)
 
 
 @app.put("/api/schedules/{sched_id}")
-async def update_schedule(sched_id: str, body: ScheduleIn):
+async def update_schedule(sched_id: str, body: ScheduleIn, user: dict = Depends(resolve_user)):
     db = app.state.db
     _validate_time_ist(body.time_ist)
     r = await db.schedules.update_one(
-        {"_id": _oid(sched_id)},
+        {"_id": _oid(sched_id), "user_id": user["user_id"]},
         {"$set": {
             "name": body.name.strip(),
             "source": body.source,
@@ -699,22 +994,22 @@ async def update_schedule(sched_id: str, body: ScheduleIn):
     )
     if r.matched_count == 0:
         raise HTTPException(404, "not found")
-    doc = await db.schedules.find_one({"_id": _oid(sched_id)})
+    doc = await db.schedules.find_one({"_id": _oid(sched_id), "user_id": user["user_id"]})
     return _serialize_schedule(doc)
 
 
 @app.delete("/api/schedules/{sched_id}")
-async def delete_schedule(sched_id: str):
+async def delete_schedule(sched_id: str, user: dict = Depends(resolve_user)):
     db = app.state.db
-    await db.schedules.delete_one({"_id": _oid(sched_id)})
+    await db.schedules.delete_one({"_id": _oid(sched_id), "user_id": user["user_id"]})
     return {"ok": True}
 
 
 @app.post("/api/schedules/{sched_id}/run-now")
-async def run_schedule_now(sched_id: str):
+async def run_schedule_now(sched_id: str, user: dict = Depends(resolve_user)):
     """Run a scheduled scan immediately, using the same pipeline as the daily trigger."""
     db = app.state.db
-    doc = await db.schedules.find_one({"_id": _oid(sched_id)})
+    doc = await db.schedules.find_one({"_id": _oid(sched_id), "user_id": user["user_id"]})
     if not doc:
         raise HTTPException(404, "not found")
     if any(t for t in app.state.scan_tasks.values() if not t.done()):
@@ -723,6 +1018,7 @@ async def run_schedule_now(sched_id: str):
     from_d = (today - timedelta(days=max(0, int(doc.get("days_back", 1)) - 1))).isoformat()
     to_d = today.isoformat()
     scan_doc = await _launch_scan(
+        user_id=user["user_id"],
         source=doc["source"],
         from_date=from_d,
         to_date=to_d,
@@ -756,6 +1052,8 @@ async def _tick_schedules(db) -> None:
     now_ist = now_utc.astimezone(IST)
     today_ist = now_ist.date()
     async for s in db.schedules.find({"enabled": True}):
+        if not s.get("user_id"):
+            continue
         try:
             hh, mm = [int(x) for x in s["time_ist"].split(":")]
         except Exception:
@@ -785,6 +1083,7 @@ async def _tick_schedules(db) -> None:
         log.info("firing schedule '%s' — window %s..%s", s.get("name"), from_d, to_d)
         try:
             await _launch_scan(
+                user_id=s["user_id"],
                 source=s["source"],
                 from_date=from_d,
                 to_date=to_d,

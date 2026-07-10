@@ -1,0 +1,41 @@
+{
+  "summary": "End-to-end validation of the FinancoLead redesign (Emergent-managed Google auth + user-scoped data + deep-dive feature + new olive/lavender/magenta palette). Rewrote /app/backend/tests/backend_test.py to be fully auth-aware — seeds two isolated users via mongosh, covers auth gating (401 for /scans, /watchlists, /schedules, /keyword-sets, /auth/me, /dev/seed-demo, POST /scans, invalid session_id, bad bearer), /auth/me via Bearer + Cookie, /auth/logout session invalidation, user-scoping isolation (A cannot see B's watchlists, scans, or exports; 404 on cross-user GET), keyword-sets CRUD (Default seeded), watchlists CRUD + 'at least one code' validation + companies delete, scans lifecycle (validation + start/complete/rename/delete under auth), schedules CRUD + run-now + scheduler_loop startup log, /dev/seed-demo deep_dives populated for HFCL, deep-dive PDF export (magic bytes), Excel + PDF exports (magic bytes + content-type). 27/27 pass in 7.6s. Frontend (Playwright): Landing page renders with correct testids and text (FinancoLead / We Value Your Time and Money / Sign in with Google), sign-in button redirects to https://auth.emergentagent.com/?redirect=<origin>/dashboard, /dashboard without cookie redirects to /, /dashboard with a mongosh-seeded cookie shows FinancoLead header + Scans/Watchlist/Results nav tabs + logout, Results tab shows the demo scan + WATCHLIST DEEP-DIVES card ('3-month per-company reports' with HFCL row and magenta 'PDF' button that downloads a real %PDF), Excel export downloads a real xlsx (PK magic), Watchlist tab shows the seeded WL with magenta bookmark icon, Scans tab has all expected testids (source-BSE, source-NSE_INSIDER, start-scan-btn, from/to date pickers, keyword-set-select, new-schedule-btn) and the schedules panel is rendered with the dark-lavender/magenta accent as specified. Logout clears the session cookie, returns to landing, and /api/auth/me subsequently returns 401.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/backend_results.xml"
+  ],
+  "action_items": [
+    "Optional cleanup: /app/backend/tests/test_schedules.py from iteration 2 was written pre-auth and now errors out (13 errors — its fixtures hit /api/schedules without a token and get 401 strings back). It's not part of the tests I ran; either delete it, port it to use a Bearer session fixture (see the pattern in the new backend_test.py TestSchedules), or ignore it in CI. Not blocking."
+  ],
+  "critical_code_review_comments": [
+    "auth.py:upsert_user_and_session inserts a NEW user_sessions doc on every /auth/session call — old sessions for the same user are never pruned. Over time the collection will grow. Add TTL index on expires_at or delete_many on the same user before insert.",
+    "server.py:_ensure_user_defaults is only called from /auth/session; a mongosh-seeded user won't get its Default keyword set unless the seed script also creates it (documented in test_credentials.md, and my test fixtures do this). Fine for tests; consider making /keyword-sets GET lazily seed the Default if missing so any auth path is safe.",
+    "server.py:export_deep_dive_pdf accepts idx as int (path param) but doesn't guard against negative-values-that-Python-treats-as-valid-index (idx=-1 wraps around dives list). Fine because FastAPI parses as int and negative is rejected by the explicit `idx < 0` check — verified correct.",
+    "server.py:seed_demo now scopes deep_dives creation only to companies matched against the CALLING user's watchlist (via _build_watchlist_map). This is correct isolation. Confirmed via test_seed_has_deep_dives_for_hfcl (user with HFCL watchlist gets dive) and test_seed_nse_no_hfcl_dive (user without NSE-symbol watchlist gets no dive).",
+    "auth.py:resolve_user reads cookie first then Bearer — good. Cookie is set with SameSite=None + Secure, which is required for the preview-domain cross-site scenario. Confirmed cookie-based /auth/me works.",
+    "Frontend Landing.jsx signIn() computes redirect from window.location.origin — correct, no hardcoding. Confirmed captured URL: https://auth.emergentagent.com/?redirect=https%3A%2F%2Fequity-lens-18.preview.emergentagent.com%2Fdashboard.",
+    "server.py file is 1099 lines; approaching the split-recommendation threshold. Consider splitting routes into routers/{auth,scans,watchlists,schedules}.py for maintainability. Non-blocking."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (fully rewritten, auth-aware, 27 tests)"
+  ],
+  "success_rate": {
+    "backend": "100% (27/27 in new auth-aware backend_test.py)",
+    "frontend": "100% for every flow tested (landing, sign-in redirect, protected route redirect, dashboard header, 3 nav tabs, results + deep-dive PDF download, excel download, watchlist tab, scans tab testids, logout + cookie clear + /auth/me 401)"
+  },
+  "test_credentials": "Existing token demo_session_1783698121408 confirmed still valid (returns HTTP 200 from /api/auth/me with user_demo_1783698121408). For test isolation I seeded a fresh session (test_session_ui_<ts>) via mongosh for the UI run, and users A/B in fixtures for backend user-scoping; all test data cleaned up in the autouse fixture and after the UI run.",
+  "seed_data_creation": "Backend tests: TEST_ prefixed watchlists, keyword_sets, scans, schedules created and cleaned via autouse mongosh script (matches /^user_test_/ and /^test_session_/). UI test: TEST_HFCL_WL watchlist + Demo BSE scan seeded via API using a test_session_ui cookie, cleaned up post-run.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend regression = pytest /app/backend/tests/backend_test.py (27 tests, ~8s). It seeds two mongosh users A + B with session tokens; wipes any /^user_test_/ or /^test_session_/ records pre/post. Note: /app/backend/tests/test_schedules.py from iteration 2 is now broken (predates auth) — either port or delete. Frontend cookie testing pattern: page.context.add_cookies with domain=equity-lens-18.preview.emergentagent.com, sameSite='None', secure=True, path='/'. Deep-dive PDF flow reproducible by: seed HFCL watchlist -> POST /api/dev/seed-demo?source=BSE -> resulting scan doc has deep_dives[0] for HFCL -> GET /api/scans/{id}/deep-dive/0/pdf returns %PDF. BSE/NSE upstream still IP-blocked so real scans finish in ~1s with 0 filings, that's expected.",
+  "rca of the issue": "N/A — no bugs found; all 27 backend tests + every frontend flow pass."
+}

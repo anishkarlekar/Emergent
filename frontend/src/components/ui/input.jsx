@@ -1,6 +1,7 @@
 import React from "react";
 import { cn } from "../../lib/utils";
 
+// Input — olive background with white text (per user's brief).
 export const Input = React.forwardRef(function Input(
   { className, type = "text", ...props },
   ref,
@@ -10,10 +11,11 @@ export const Input = React.forwardRef(function Input(
       ref={ref}
       type={type}
       className={cn(
-        "flex h-9 w-full rounded-sm border border-zinc-800 bg-zinc-950",
-        "px-3 py-2 text-sm text-white placeholder:text-zinc-600",
-        "focus:outline-none focus:ring-1 focus:ring-zinc-400 focus:border-zinc-500",
-        "disabled:opacity-50",
+        "flex h-10 w-full rounded-md bg-olive text-white",
+        "px-4 py-2 text-sm placeholder:text-white/60",
+        "border border-olive-deep",
+        "focus:outline-none focus:ring-2 focus:ring-olive-light/70 focus:border-olive-light",
+        "disabled:opacity-50 transition-colors duration-150",
         className,
       )}
       {...props}

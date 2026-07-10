@@ -5,33 +5,66 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['"IBM Plex Sans"', "system-ui", "sans-serif"],
-        mono: ['"JetBrains Mono"', "ui-monospace", "monospace"],
+        display: ['"Cormorant Garamond"', "serif"],
+        sans: ['"Fraunces"', "Georgia", "serif"],
+        body: ['"Inter"', "system-ui", "sans-serif"],
+        mono: ['"JetBrains Mono"', "monospace"],
       },
       colors: {
-        base: "#09090B",
-        surface: "#121214",
-        surfaceHover: "#27272A",
-        border: "#27272A",
-        borderActive: "#52525B",
-        primary: "#E4E4E7",
-        muted: "#71717A",
-        secondary: "#A1A1AA",
-        match: "#34D399",
-        alert: "#F87171",
-        highlight: "#FACC15",
+        // Core palette per user brief
+        base: "#FFFFFF",
+        // Green family (buttons + primary boxes)
+        green: {
+          soft: "#D4EFD4",
+          DEFAULT: "#B7E4B7",
+          deep: "#6BA36B",
+          border: "#8FCF8F",
+        },
+        pastel: {
+          green: "#B8E4B8",
+        },
+        // Olive (inputs, titles)
+        olive: {
+          DEFAULT: "#6E7F32",
+          light: "#8B9E3F",
+          deep: "#4F5C22",
+        },
+        // Lavender panel (Schedules section)
+        lavender: {
+          DEFAULT: "#B39DDB",
+          deep: "#9575CD",
+          soft: "#D1C4E9",
+        },
+        // Magenta boxes inside Schedules
+        magenta: {
+          DEFAULT: "#E91E63",
+          soft: "#F48FB1",
+          deep: "#C2185B",
+        },
+        violet: {
+          DEFAULT: "#7C3AED",
+        },
+        pink: {
+          soft: "#FFD1DC",
+        },
+        ink: "#141414",
       },
       borderRadius: {
-        sm: "3px",
+        pill: "9999px",
+        card: "18px",
       },
       keyframes: {
-        flashIn: {
-          "0%": { backgroundColor: "#27272A" },
-          "100%": { backgroundColor: "transparent" },
+        fadeUp: {
+          "0%": { opacity: 0, transform: "translateY(12px)" },
+          "100%": { opacity: 1, transform: "translateY(0)" },
         },
       },
       animation: {
-        flashIn: "flashIn 700ms ease-out",
+        fadeUp: "fadeUp 600ms cubic-bezier(0.16,1,0.3,1) both",
+      },
+      backgroundImage: {
+        handshake:
+          "url('https://images.unsplash.com/photo-1521791136064-7986c2920216?auto=format&fit=crop&w=1920&q=80')",
       },
     },
   },

@@ -4,13 +4,17 @@ import { cn } from "../../lib/utils";
 export function Badge({ className, variant = "default", ...props }) {
   const variants = {
     default:
-      "bg-zinc-900 border border-zinc-800 text-zinc-300 font-mono text-xs px-2 py-0.5 rounded-sm",
+      "bg-white border border-green-border text-ink font-mono text-[11px] px-2 py-0.5 rounded-pill",
     match:
-      "bg-emerald-950 border border-emerald-800 text-emerald-300 font-mono text-xs px-2 py-0.5 rounded-sm",
+      "bg-green text-ink border border-green-border font-mono text-[11px] px-2 py-0.5 rounded-pill",
     watchlist:
-      "bg-yellow-950 border border-yellow-700 text-yellow-300 font-mono text-xs px-2 py-0.5 rounded-sm",
+      "bg-magenta text-white border border-magenta-deep font-mono text-[11px] px-2 py-0.5 rounded-pill",
     alert:
-      "bg-red-950 border border-red-800 text-red-300 font-mono text-xs px-2 py-0.5 rounded-sm",
+      "bg-pink-soft border border-magenta-soft text-magenta-deep font-mono text-[11px] px-2 py-0.5 rounded-pill",
+    olive:
+      "bg-olive text-white border border-olive-deep font-mono text-[11px] px-2 py-0.5 rounded-pill",
+    lavender:
+      "bg-lavender text-white border border-lavender-deep font-mono text-[11px] px-2 py-0.5 rounded-pill",
   };
   return <span className={cn(variants[variant], className)} {...props} />;
 }
