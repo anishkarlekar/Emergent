@@ -1,0 +1,109 @@
+{
+  "theme": "dark",
+  "typography": {
+    "font_strategy": "The 'Tech / Terminal' Vibe (Andrej Karpathy-inspired, Bloomberg-terminal-meets-Linear)",
+    "primary_font": "IBM Plex Sans",
+    "mono_font": "JetBrains Mono",
+    "forbidden_fonts": ["Inter", "Roboto", "Open Sans", "Lato", "Space Grotesk"],
+    "scale": {
+      "h1": "text-4xl tracking-tight font-semibold",
+      "h2": "text-2xl tracking-tight font-medium",
+      "h3": "text-lg tracking-tight font-medium",
+      "body": "text-sm leading-relaxed",
+      "data_labels": "text-xs font-mono uppercase tracking-[0.1em]",
+      "tabular_data": "text-sm font-mono"
+    }
+  },
+  "colors": {
+    "archetype": "Swiss Brutalist / Technical Terminal",
+    "background": {
+      "base": "#09090B",
+      "surface": "#121214",
+      "surface_hover": "#27272A"
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#A1A1AA",
+      "muted": "#71717A"
+    },
+    "borders": {
+      "default": "#27272A",
+      "active": "#52525B"
+    },
+    "accents": {
+      "primary": "#E4E4E7",
+      "primary_hover": "#FFFFFF",
+      "match": "#34D399",
+      "alert": "#F87171",
+      "highlight": "#FACC15"
+    },
+    "forbidden_colors": ["#1B93A4", "#7351B7"],
+    "rules": [
+      "No full-screen gradients.",
+      "Use exact technical colors for financial data: Emerald for match/growth, Red for alert/decline.",
+      "Never use pure black or grey without a slight tint. The base #09090B is a deep zinc.",
+      "Use 1px solid borders for visual hierarchy instead of drop shadows."
+    ]
+  },
+  "visual_enhancers": {
+    "surface_strategy": "GRID BORDERS & TERMINAL LOOK",
+    "borders": "1px solid border-zinc-800. Expose the skeleton, make grids visible.",
+    "radius": "rounded-sm (max 4px). Sharp, precise edges.",
+    "shadows": "Minimal. Use inner strokes and crisp borders instead of soft drop shadows.",
+    "loaders": "Use ASCII-style progress bars [██████░░░░] 60% with monospace text for live scan progress.",
+    "icons": "Use @phosphor-icons/react (Weight: 'regular' or 'bold' for data tables) or lucide-react if already present."
+  },
+  "components": {
+    "tables": "Dense rows. No padding excess. text-sm and font-mono for numbers. Hover states on rows: bg-zinc-900. Use Shadcn Table.",
+    "buttons": "Rectangular, sharp edges (rounded-sm). High contrast. Primary: bg-white text-black hover:bg-zinc-200. Secondary: border border-zinc-700 bg-transparent hover:bg-zinc-800.",
+    "forms": "Use Shadcn Input/Select. Background bg-zinc-950, border border-zinc-800. Focus ring: ring-1 ring-zinc-400. Left-align labels.",
+    "badges": "For keywords and scrip codes: bg-zinc-900 border border-zinc-800 text-zinc-300 font-mono text-xs px-2 py-0.5 rounded-sm.",
+    "dialogs": "Watchlist popup: fast, keyboard navigable. Solid dark background, 1px border. Backdrop blur is acceptable but keep it subtle (backdrop-blur-sm bg-black/80)."
+  },
+  "grids_layouts": {
+    "dashboard_mode": "High Density Grid (Mode B)",
+    "container": "w-full max-w-screen-2xl mx-auto p-4 md:p-8",
+    "spacing": "Tight (gap-4 or gap-6) between data widgets. Generous (gap-12) between distinct page sections.",
+    "rules": [
+      "Direct Children Only for grid items.",
+      "Override default stretch with align-items: start where necessary.",
+      "Never center align dense content or tabular data. Left-align for scannability.",
+      "Cards: flat background, 1px subtle border, no shadow."
+    ]
+  },
+  "motion": {
+    "strategy": "Minimalist & Feedback-Driven",
+    "hover": "Instant color changes. transition-colors duration-150.",
+    "live_data": "Number counters should tick smoothly. Rows matching keywords should flash momentarily (bg-zinc-800 to transparent) when appearing.",
+    "rules": [
+      "Do NOT use 'transition-all'.",
+      "Respect prefers-reduced-motion."
+    ]
+  },
+  "accessibility": {
+    "contrast": "Ensure minimum 4.5:1 for normal text.",
+    "interactive": "All buttons and links MUST have explicit hover text colors and focus rings.",
+    "testing": "All interactive and key informational elements MUST include a data-testid attribute (e.g., data-testid=\"scan-progress-bar\")."
+  },
+  "instructions_to_main_agent": [
+    "You are building an elite, Andrej Karpathy-inspired local financial tool. Think IDE or Bloomberg Terminal, not a consumer SaaS.",
+    "The app must feel incredibly fast. Avoid unnecessary animations or bulky layouts.",
+    "Use Shadcn UI components extensively but strip away any soft/fluffy Vercel-like styling. Replace it with sharp borders (rounded-sm) and stark contrast.",
+    "For the live scan progress, construct a highly technical progress component (e.g., showing exact filings parsed, keywords matched in real-time).",
+    "Watchlists flagged in scan results must stand out with a distinct styling (e.g., a solid bright yellow or green left-border `border-l-2 border-l-yellow-400`).",
+    "Install and use 'sonner' for toast notifications on scan completion or errors.",
+    "Do not build HTML tables from scratch; use the customized Shadcn table for exporting and viewing flagged results."
+  ],
+  "UNIVERSAL GUIDELINES FOR MAIN AGENT": [
+    "Do not converge toward generic 'AI slop' aesthetics. Use sharp edges and high density.",
+    "Dark colors look good when used independently without gradients. DO NOT use dark colors as gradients.",
+    "DO NOT apply universal transition (e.g., transition: all). Add transitions for specific properties.",
+    "DO NOT center align the app container (.App { text-align: center; } is forbidden).",
+    "DO NOT use complete transparent backgrounds in headers or overlays that sit over content.",
+    "Use modern button styles (sharp, minimal, high contrast).",
+    "NEVER use AI assistant Emoji characters (🤖🧠💭💡🔮🎯) for icons.",
+    "Prioritize using existing components from src/components/ui. Create new ones matching the existing patterns.",
+    "All interactive elements must include data-testid.",
+    "Always explicitly set text color on hover. (e.g., hover:bg-zinc-800 hover:text-white)"
+  ]
+}
