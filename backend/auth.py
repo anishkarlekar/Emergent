@@ -53,6 +53,11 @@ async def upsert_user_and_session(db, user_data: dict) -> tuple[dict, str, datet
         })
     session_token = user_data["session_token"]
     expires_at = now + timedelta(days=7)
+    # Prune expired sessions for this user to keep the collection tidy.
+    await db.user_sessions.delete_many({
+        "user_id": user_id,
+        "expires_at": {"$lt": now},
+    })
     await db.user_sessions.insert_one({
         "user_id": user_id,
         "session_token": session_token,

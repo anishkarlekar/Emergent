@@ -1,51 +1,62 @@
-# Filings Scanner — PRD
+# FinancoLead — Corporate Filings Intelligence
 
 ## Problem Statement (verbatim summary)
 Locally-hosted app that scans BSE company filings (bseindia.com/corporates/ann) and NSE
 insider trading filings (nseindia.com/companies-listing/corporate-filings-insider-trading)
 for user-defined keywords (e.g. "warrant", "preferential issue"). App exports flagged
-companies to Excel + PDF, highlights watchlist companies, and shows live scan progress.
+companies to Excel + PDF, highlights watchlist companies, shows live scan progress,
+supports daily scheduled scans with Run-Now, and — post 2026-07-10 redesign — is protected
+by Google Sign-In and automatically runs a **3-month per-company deep-dive** for every
+watchlist-flagged company after each scan.
 
-## Architecture (as built — 2026-07-10)
-- Backend: FastAPI (Python 3.11), Motor/MongoDB, PyMuPDF for in-memory PDF text extraction, Playwright + httpx for BSE/NSE fetches, openpyxl + reportlab for exports.
-- Frontend: React 18 + Tailwind + Radix primitives + sonner + lucide icons. Terminal-aesthetic dark UI (IBM Plex Sans + JetBrains Mono per design guidelines).
-- Storage: MongoDB (`filings_scanner` DB). Collections: keyword_sets, watchlists, scans.
-- Scan engine: async pipeline with worker pool (24 workers, PDF semaphore=16). Streams progress via periodic Mongo updates; frontend polls every 1.2s.
+## Design (2026-07-10 overhaul)
+- **Palette**: white background, light green cards & buttons (black text), olive input
+  fields with white text, dark lavender Schedules panel with magenta schedule cards
+  (black text), magenta star + left-border for watchlist-flagged rows, pastel green
+  "Run Now" and "Sign In" buttons, soft pink for danger accents. Two people shaking
+  hands (crop) as a faint hero background on the landing page.
+- **Title**: **FinancoLead** (Cormorant Garamond, bold, UPPERCASE, olive) + tagline
+  "We Value Your Time and Money".
+
+## Architecture
+- **Backend**: FastAPI (Python 3.11) + Motor/MongoDB + PyMuPDF (in-memory PDF) +
+  Playwright (NSE cookie warm-up) + openpyxl + reportlab. Emergent-managed Google auth
+  (`/api/auth/session`, `/api/auth/me`, `/api/auth/logout`) with httpOnly session cookie
+  + Bearer fallback.
+- **Frontend**: React 18 + React Router + Tailwind + Radix + sonner + lucide.
+- **All data is per-user**: keyword_sets / watchlists / scans / schedules carry
+  `user_id`. Cross-user access → 404.
+- **Scheduler**: asyncio loop, ticks every 30s, guarded against double-fire.
+- **Deep-dive**: after any completed scan, for each watchlist-hit company we spawn a
+  90-day per-company follow-up scan using the SAME keyword set, then attach the result
+  as `deep_dives[]` on the parent scan. Downloadable via
+  `GET /api/scans/{id}/deep-dive/{idx}/pdf`.
 
 ## User personas
-Single-user retail investor / research analyst who wants to find corporate actions
-(warrant issues, preferential allotments, buybacks, insider trades) fast.
+Single-user retail investor / research analyst — private local install, secure via
+Google account.
 
-## Core Requirements (static)
-1. **Scans**: BSE or NSE_INSIDER (mutually exclusive per scan). Date range. Selectable keyword sets, keywords toggle per scan. Deep PDF scan toggle. Live progress with cancel. Name-scan dialog after completion.
-2. **Watchlist**: named lists → click to open → add companies via popup (Company name + BSE scrip code + NSE symbol, at least one code required). Companies deletable individually.
-3. **Results**: past scans list, keyword badges, filter (all/watchlist), Excel + PDF export, watchlist-highlighted rows (yellow star + left-border + tag).
-
-## Implemented (2026-07-10)
-- Full CRUD for keyword sets (Default seeded with 16 keywords).
+## Implemented (all as of 2026-07-10)
+- Landing page (`/`) → Sign in with Google → `/auth-callback` (fragment) → `/dashboard`.
+- Protected 3-tab dashboard (Scans, Watchlist, Results) with FinancoLead branding.
+- Full CRUD for keyword sets (Default seeded on first-login OR lazy on first read).
 - Full CRUD for watchlists + companies (with "at least one code" validation).
 - Scan lifecycle: start / progress / cancel / rename / delete.
-- Excel + PDF export (verified valid via testing agent).
-- Watchlist highlighting on match rows (yellow star + left-border + tags).
-- Real BSE + NSE Insider scrapers with Playwright cookie warm-up fallback for NSE.
-- `POST /api/dev/seed-demo?source=BSE|NSE_INSIDER` for testing without upstream.
-- **Scheduled scans (2026-07-10 update)**: daily at fixed IST time. Full CRUD (`/api/schedules`). Background asyncio scheduler loop ticks every 30s. Manual `POST /api/schedules/{id}/run-now` reuses the same scan pipeline. UI: Schedules panel inside the Scans tab (kept 3-tab structure). Toggle enable/pause, edit, delete, run-now with per-card status pill and next-run in IST. Concurrency guarded (only one scan runs at a time).
-- 33/33 backend tests pass. All UI flows validated.
+- Excel + PDF export (validated).
+- Watchlist highlighting on match rows (magenta ★ + left-border + tags).
+- Scheduled scans (daily IST time) + Run-Now button.
+- **3-month per-company watchlist deep-dive** with dedicated PDF export per company.
+- Full auth stack via Emergent Google OAuth.
+- 27/27 backend tests + all UI flows pass (iteration_3).
 
 ## Environment note
-BSE (`api.bseindia.com`) and NSE (`www.nseindia.com/api/*`) block this Emergent
-container's IP. Both work fine from any normal residential/commercial ISP, which is the
-user's target deployment (local). Verified with curl — headers are correct, just IP-blocked.
+BSE (`api.bseindia.com`) and NSE (`nseindia.com/api/*`) hard-block this Emergent cloud
+container's IP. On any regular Indian ISP both APIs work normally. Code path is
+verified end-to-end with the live-fire self-test (`backend/tests/live_fire_selftest.py`).
 
-## Prioritized backlog
-- P1: Long-running scan progress via WebSocket (currently 1.2s poll — fine for now).
-- P1: Per-keyword-set default scan preset (remember last used).
-- P2: Multi-source (BSE + NSE) combined scan in one pass, then dedupe by company.
-- P2: Category filter for BSE (Board Meeting / Result / Insider / SAST etc.).
-- P2: Schedule scans (daily 6pm) with email/Telegram alerts on watchlist hits.
-- P3: Import watchlist from CSV.
-- P3: Persist last-used scan settings.
-
-## Next tasks
-- User to run app locally to test against live BSE/NSE data.
-- Optional: add scheduled/cron scans as backlog P2.
+## Backlog
+- P1: TTL index on user_sessions (already prune-on-insert). Add `db.user_sessions.create_index("expires_at", expireAfterSeconds=0)` migration.
+- P2: Split server.py (1099 lines) into `routes/{auth,scans,watchlists,schedules}.py`.
+- P2: Email delivery of scheduled scan output (deferred by user).
+- P2: "Only new hits since last run" filter for schedules.
+- P3: CSV import of watchlists.

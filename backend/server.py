@@ -242,6 +242,7 @@ async def auth_logout(request: Request, response: Response):
 @app.get("/api/keyword-sets")
 async def list_keyword_sets(user: dict = Depends(resolve_user)):
     db = app.state.db
+    await _ensure_user_defaults(db, user["user_id"])
     docs = await db.keyword_sets.find({"user_id": user["user_id"]}).sort("created_at", -1).to_list(200)
     return [_serialize(d) for d in docs]
 
