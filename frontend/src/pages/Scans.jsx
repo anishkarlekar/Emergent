@@ -21,6 +21,7 @@ import {
   DialogDescription,
 } from "../components/ui/dialog";
 import { cn } from "../lib/utils";
+import Schedules from "./Schedules";
 
 const SOURCES = [
   { id: "BSE", label: "BSE Company Filings" },
@@ -486,6 +487,12 @@ export default function Scans({ onScanComplete }) {
             />
           </Card>
         ))}
+
+        <Schedules
+          keywordSets={keywordSets}
+          watchlists={watchlists}
+          onRanScan={loadScans}
+        />
       </div>
 
       <div className="flex flex-col gap-4">

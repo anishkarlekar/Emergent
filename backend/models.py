@@ -91,3 +91,19 @@ class Scan(BaseDocument):
     current_activity: str = ""
     error: Optional[str] = None
     matches: List[FilingMatch] = Field(default_factory=list)
+
+
+
+class Schedule(BaseDocument):
+    """Daily scheduled scan config."""
+    name: str
+    source: str  # "BSE" or "NSE_INSIDER"
+    keywords: List[str] = Field(default_factory=list)
+    scan_pdf_content: bool = True
+    watchlist_ids: List[str] = Field(default_factory=list)
+    days_back: int = 1  # scan window = today - days_back .. today
+    time_ist: str = "18:00"  # HH:MM in IST
+    enabled: bool = True
+    last_run_at: Optional[datetime] = None
+    last_scan_id: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)

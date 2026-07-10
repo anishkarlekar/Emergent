@@ -7,7 +7,7 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
@@ -23,6 +23,7 @@ from models import (
     FilingMatch,
     KeywordSet,
     Scan,
+    Schedule,
     Watchlist,
     WatchlistCompany,
     utcnow,
@@ -52,9 +53,11 @@ async def lifespan(app: FastAPI):
     app.state.scan_cancels = {}  # scan_id -> asyncio.Event
     await _seed_defaults(app.state.db)
     log.info("DB ready: %s", DB_NAME)
+    app.state.scheduler_task = asyncio.create_task(_scheduler_loop(app))
     try:
         yield
     finally:
+        app.state.scheduler_task.cancel()
         # cancel any running scans
         for t in list(app.state.scan_tasks.values()):
             t.cancel()
@@ -130,6 +133,17 @@ class ScanStartIn(BaseModel):
 
 class ScanNameIn(BaseModel):
     name: str
+
+
+class ScheduleIn(BaseModel):
+    name: str
+    source: str  # "BSE" or "NSE_INSIDER"
+    keywords: List[str]
+    scan_pdf_content: bool = True
+    watchlist_ids: List[str] = Field(default_factory=list)
+    days_back: int = 1
+    time_ist: str = "18:00"  # HH:MM in IST (24h)
+    enabled: bool = True
 
 
 # ---- Utils ----------------------------------------------------------------
@@ -357,29 +371,55 @@ async def cancel_scan(scan_id: str):
 
 @app.post("/api/scans")
 async def start_scan(body: ScanStartIn):
-    db = app.state.db
-
     if body.source not in ("BSE", "NSE_INSIDER"):
         raise HTTPException(400, "source must be 'BSE' or 'NSE_INSIDER'")
     _iso_ok(body.from_date)
     _iso_ok(body.to_date)
     if not body.keywords:
         raise HTTPException(400, "keywords must not be empty")
-
-    scan = Scan(
+    if any(t for t in app.state.scan_tasks.values() if not t.done()):
+        raise HTTPException(409, "another scan is already running")
+    doc = await _launch_scan(
         source=body.source,
         from_date=body.from_date,
         to_date=body.to_date,
-        keywords=[k.strip() for k in body.keywords if k.strip()],
+        keywords=body.keywords,
         scan_pdf_content=body.scan_pdf_content,
         watchlist_ids=body.watchlist_ids,
+        name=None,
+        schedule_id=None,
+    )
+    return doc
+
+
+async def _launch_scan(
+    *,
+    source: str,
+    from_date: str,
+    to_date: str,
+    keywords: List[str],
+    scan_pdf_content: bool,
+    watchlist_ids: List[str],
+    name: Optional[str],
+    schedule_id: Optional[str],
+) -> dict:
+    """Insert a scan doc and start the background runner. Returns the serialized scan doc."""
+    db = app.state.db
+    scan = Scan(
+        name=name,
+        source=source,
+        from_date=from_date,
+        to_date=to_date,
+        keywords=[k.strip() for k in keywords if k.strip()],
+        scan_pdf_content=scan_pdf_content,
+        watchlist_ids=watchlist_ids,
         status="running",
     )
     doc = scan.to_mongo()
     r = await db.scans.insert_one(doc)
     scan_id = str(r.inserted_id)
 
-    wl_map = await _build_watchlist_map(db, body.watchlist_ids)
+    wl_map = await _build_watchlist_map(db, watchlist_ids)
     cancel_event = asyncio.Event()
     app.state.scan_cancels[scan_id] = cancel_event
 
@@ -401,11 +441,11 @@ async def start_scan(body: ScanStartIn):
 
     ctx = ScanContext(
         scan_id=scan_id,
-        source=body.source,
-        from_date=body.from_date,
-        to_date=body.to_date,
-        keywords=body.keywords,
-        scan_pdf_content=body.scan_pdf_content,
+        source=source,
+        from_date=from_date,
+        to_date=to_date,
+        keywords=keywords,
+        scan_pdf_content=scan_pdf_content,
         watchlist_map=wl_map,
         cancelled=cancel_event,
         progress_cb=progress_cb,
@@ -420,6 +460,14 @@ async def start_scan(body: ScanStartIn):
                 {"_id": _oid(scan_id)},
                 {"$set": {"status": status, "finished_at": utcnow()}},
             )
+            if schedule_id:
+                await db.schedules.update_one(
+                    {"_id": _oid(schedule_id)},
+                    {"$set": {
+                        "last_run_at": utcnow(),
+                        "last_scan_id": scan_id,
+                    }},
+                )
         except asyncio.CancelledError:
             await db.scans.update_one(
                 {"_id": _oid(scan_id)},
@@ -441,7 +489,6 @@ async def start_scan(body: ScanStartIn):
 
     task = asyncio.create_task(runner())
     app.state.scan_tasks[scan_id] = task
-
     doc = await db.scans.find_one({"_id": _oid(scan_id)})
     return _serialize(doc)
 
@@ -550,3 +597,203 @@ async def seed_demo(source: str = Query("BSE")):
     r = await db.scans.insert_one(scan.to_mongo())
     doc = await db.scans.find_one({"_id": r.inserted_id})
     return _serialize(doc)
+
+
+# ---- Schedules ---------------------------------------------------------
+
+import zoneinfo
+
+IST = zoneinfo.ZoneInfo("Asia/Kolkata")
+
+
+def _validate_time_ist(s: str) -> str:
+    if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", s or ""):
+        raise HTTPException(400, "time_ist must be HH:MM (24h)")
+    return s
+
+
+def _serialize_schedule(doc: dict) -> dict:
+    d = _serialize(doc)
+    # Compute next_run_at (ISO string in UTC) for UI
+    if d.get("enabled") and d.get("time_ist"):
+        d["next_run_at"] = _next_run(d["time_ist"], d.get("last_run_at")).isoformat()
+    else:
+        d["next_run_at"] = None
+    return d
+
+
+def _next_run(time_ist: str, last_run_at: Optional[str | datetime]) -> datetime:
+    """Return the next datetime (aware, UTC) when the schedule should fire."""
+    hh, mm = [int(x) for x in time_ist.split(":")]
+    now_ist = datetime.now(IST)
+    candidate = now_ist.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    # If today's slot already passed, next is tomorrow. Also, if we've already
+    # run today at/after this slot, next is tomorrow.
+    last_dt = None
+    if last_run_at:
+        if isinstance(last_run_at, str):
+            try:
+                last_dt = datetime.fromisoformat(last_run_at.replace("Z", "+00:00"))
+            except Exception:
+                last_dt = None
+        elif isinstance(last_run_at, datetime):
+            last_dt = last_run_at
+    if last_dt and last_dt.tzinfo is None:
+        last_dt = last_dt.replace(tzinfo=timezone.utc)
+    if candidate <= now_ist:
+        candidate += timedelta(days=1)
+    if last_dt and last_dt.astimezone(IST).date() == candidate.date() - timedelta(days=1):
+        # last ran yesterday for tomorrow's slot — fine, keep tomorrow
+        pass
+    return candidate.astimezone(timezone.utc)
+
+
+@app.get("/api/schedules")
+async def list_schedules():
+    db = app.state.db
+    docs = await db.schedules.find().sort("created_at", -1).to_list(200)
+    return [_serialize_schedule(d) for d in docs]
+
+
+@app.post("/api/schedules")
+async def create_schedule(body: ScheduleIn):
+    db = app.state.db
+    if body.source not in ("BSE", "NSE_INSIDER"):
+        raise HTTPException(400, "source must be 'BSE' or 'NSE_INSIDER'")
+    if not body.keywords:
+        raise HTTPException(400, "keywords must not be empty")
+    if body.days_back < 1 or body.days_back > 30:
+        raise HTTPException(400, "days_back must be 1..30")
+    _validate_time_ist(body.time_ist)
+    sched = Schedule(
+        name=body.name.strip() or "Daily scan",
+        source=body.source,
+        keywords=[k.strip() for k in body.keywords if k.strip()],
+        scan_pdf_content=body.scan_pdf_content,
+        watchlist_ids=body.watchlist_ids,
+        days_back=body.days_back,
+        time_ist=body.time_ist,
+        enabled=body.enabled,
+    )
+    r = await db.schedules.insert_one(sched.to_mongo())
+    doc = await db.schedules.find_one({"_id": r.inserted_id})
+    return _serialize_schedule(doc)
+
+
+@app.put("/api/schedules/{sched_id}")
+async def update_schedule(sched_id: str, body: ScheduleIn):
+    db = app.state.db
+    _validate_time_ist(body.time_ist)
+    r = await db.schedules.update_one(
+        {"_id": _oid(sched_id)},
+        {"$set": {
+            "name": body.name.strip(),
+            "source": body.source,
+            "keywords": [k.strip() for k in body.keywords if k.strip()],
+            "scan_pdf_content": body.scan_pdf_content,
+            "watchlist_ids": body.watchlist_ids,
+            "days_back": body.days_back,
+            "time_ist": body.time_ist,
+            "enabled": body.enabled,
+        }},
+    )
+    if r.matched_count == 0:
+        raise HTTPException(404, "not found")
+    doc = await db.schedules.find_one({"_id": _oid(sched_id)})
+    return _serialize_schedule(doc)
+
+
+@app.delete("/api/schedules/{sched_id}")
+async def delete_schedule(sched_id: str):
+    db = app.state.db
+    await db.schedules.delete_one({"_id": _oid(sched_id)})
+    return {"ok": True}
+
+
+@app.post("/api/schedules/{sched_id}/run-now")
+async def run_schedule_now(sched_id: str):
+    """Run a scheduled scan immediately, using the same pipeline as the daily trigger."""
+    db = app.state.db
+    doc = await db.schedules.find_one({"_id": _oid(sched_id)})
+    if not doc:
+        raise HTTPException(404, "not found")
+    if any(t for t in app.state.scan_tasks.values() if not t.done()):
+        raise HTTPException(409, "another scan is already running")
+    today = datetime.now(IST).date()
+    from_d = (today - timedelta(days=max(0, int(doc.get("days_back", 1)) - 1))).isoformat()
+    to_d = today.isoformat()
+    scan_doc = await _launch_scan(
+        source=doc["source"],
+        from_date=from_d,
+        to_date=to_d,
+        keywords=doc["keywords"],
+        scan_pdf_content=bool(doc.get("scan_pdf_content", True)),
+        watchlist_ids=doc.get("watchlist_ids") or [],
+        name=f"{doc['name']} · manual · {today.isoformat()}",
+        schedule_id=sched_id,
+    )
+    return scan_doc
+
+
+async def _scheduler_loop(app: FastAPI) -> None:
+    """Background loop: every 30s, run any due schedules that haven't run yet today."""
+    db = app.state.db
+    log.info("scheduler loop started")
+    try:
+        while True:
+            try:
+                await _tick_schedules(db)
+            except Exception as e:
+                log.exception("scheduler tick failed: %s", e)
+            await asyncio.sleep(30)
+    except asyncio.CancelledError:
+        log.info("scheduler loop stopped")
+        raise
+
+
+async def _tick_schedules(db) -> None:
+    now_utc = datetime.now(timezone.utc)
+    now_ist = now_utc.astimezone(IST)
+    today_ist = now_ist.date()
+    async for s in db.schedules.find({"enabled": True}):
+        try:
+            hh, mm = [int(x) for x in s["time_ist"].split(":")]
+        except Exception:
+            continue
+        slot_ist = now_ist.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        # Fire if we've reached today's slot and haven't run today yet.
+        last = s.get("last_run_at")
+        last_ist_date = None
+        if isinstance(last, datetime):
+            last_ist_date = last.astimezone(IST).date() if last.tzinfo else last.replace(
+                tzinfo=timezone.utc
+            ).astimezone(IST).date()
+        if now_ist < slot_ist:
+            continue
+        if last_ist_date == today_ist:
+            continue
+        # Skip if any scan is running (avoid overlap).
+        if any(t for t in app.state.scan_tasks.values() if not t.done()):
+            log.info("schedule %s deferred: another scan running", s.get("name"))
+            continue
+        # Mark last_run_at BEFORE launching to prevent double-fire, then launch.
+        await db.schedules.update_one(
+            {"_id": s["_id"]}, {"$set": {"last_run_at": now_utc}}
+        )
+        from_d = (today_ist - timedelta(days=max(0, int(s.get("days_back", 1)) - 1))).isoformat()
+        to_d = today_ist.isoformat()
+        log.info("firing schedule '%s' — window %s..%s", s.get("name"), from_d, to_d)
+        try:
+            await _launch_scan(
+                source=s["source"],
+                from_date=from_d,
+                to_date=to_d,
+                keywords=s.get("keywords") or [],
+                scan_pdf_content=bool(s.get("scan_pdf_content", True)),
+                watchlist_ids=s.get("watchlist_ids") or [],
+                name=f"{s.get('name')} · auto · {today_ist.isoformat()}",
+                schedule_id=str(s["_id"]),
+            )
+        except Exception as e:
+            log.exception("schedule launch failed: %s", e)
+
