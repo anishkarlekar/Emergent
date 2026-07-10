@@ -1,0 +1,33 @@
+{
+  "summary": "End-to-end backend + frontend validation of the Filings Scanner app. 20/20 pytest backend tests pass. Full UI flow verified via Playwright: navigation, keyword sets (create/toggle/add/remove), watchlists (create/add-company with validation/delete), demo seed, Results tab (watchlist highlighting + yellow star + border + tags), filter tabs, Excel + PDF export (valid content-type & magic bytes), scan lifecycle (start/complete/cancel), name-scan dialog after completion, and cross-tab persistence. BSE/NSE upstream is IP-blocked as expected — real scans complete cleanly with 0 filings and no crash.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Watchlist panel & Results 'past scans' panel", "issues": ["React DOM nesting warning: <button> nested inside <button>. Watchlist.jsx line ~115 (list item is <button> containing delete <button>). Results.jsx line ~72 (scan-item <button> containing delete <button>). Not a functional bug but produces console warnings and is invalid HTML — recommend converting the outer element to a <div role='button'> (with onKeyDown for a11y) or move the delete button outside the row button."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Fix DOM nesting warning: convert list-item outer <button> to <div role='button'> in Watchlist.jsx and Results.jsx (past-scans panel) so nested delete/trash <button> is valid HTML."
+  ],
+  "critical_code_review_comments": [
+    "Watchlist.jsx and Results.jsx render `<button>` inside `<button>` (invalid HTML → React warning). Refactor outer clickable row to a `<div role='button' tabIndex={0} onKeyDown=..>` container.",
+    "Scans.jsx buildDefaultName uses new Date() with .toISOString() then slice — timezone note: displayed timestamp is UTC not local. Minor.",
+    "`app.state.scan_tasks` and `scan_cancels` in server.py are in-memory — single-worker only; app is stated as single-user local so this is acceptable.",
+    "server.py `_serialize` handles top-level datetimes only; nested match.filing_date already stored as ISO string, so it's fine. Note that FilingMatch inside matches may contain datetime — verified working because seed uses .isoformat().",
+    "CORS is wildcard `allow_origins=['*']` with credentials=false; fine for local single-user, but flag if this ships as multi-user."
+  ],
+  "updated_files": ["/app/backend/tests/backend_test.py"],
+  "success_rate": {"backend": "100% (20/20)", "frontend": "100% for functional flow (13/13 checks); 1 design warning"},
+  "test_credentials": "none (no auth in app)",
+  "seed_data_creation": "Used POST /api/dev/seed-demo?source=BSE seed endpoint during tests. TEST_ prefixed watchlists / keyword sets / scans were created and cleaned up after test run.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend fully covered by /app/backend/tests/backend_test.py (pytest, 20 tests, ~5s runtime). Uses REACT_APP_BACKEND_URL from frontend/.env. Real BSE/NSE fetches will return 0 filings due to container IP blocking (verified) — this is expected. Use POST /api/dev/seed-demo?source=BSE|NSE_INSIDER to populate UI test data. All UI has data-testid attributes; watchlist highlighting was visually confirmed via screenshot (yellow star, yellow left-border, watchlist name badges on HFCL Ltd row).",
+  "rca of the issue": "N/A — no functional bugs. Only cosmetic React warning about nested buttons documented above."
+}
