@@ -15,6 +15,7 @@ import {
 } from "../components/ui/dialog";
 import { cn } from "../lib/utils";
 import Schedules from "./Schedules";
+import ReachabilityBanner from "../components/ReachabilityBanner";
 
 const SOURCES = [
   { id: "BSE", label: "BSE Company Filings" },
@@ -220,6 +221,7 @@ export default function Scans({ onScanComplete }) {
   return (
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px] gap-6">
       <div className="flex flex-col gap-6">
+        <ReachabilityBanner onDemoLoaded={() => { loadScans(); onScanComplete?.(); }} />
         <Card>
           <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
             <div>

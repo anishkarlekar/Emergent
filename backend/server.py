@@ -1097,3 +1097,89 @@ async def _tick_schedules(db) -> None:
         except Exception as e:
             log.exception("schedule launch failed: %s", e)
 
+
+
+# ---- Diagnostics ---------------------------------------------------------
+
+
+@app.get("/api/diagnostics/reachability")
+async def diag_reachability(user: dict = Depends(resolve_user)):
+    """Sanity-check upstream BSE / NSE reachability from the current network.
+
+    Returns a small JSON report so users can immediately tell whether the
+    scraper will find any data on this machine's ISP.
+    """
+    from scanner.http_client import get_bse_client, get_nse_session
+
+    report: dict = {"bse": {}, "nse": {}, "hint": ""}
+
+    # BSE — hit the announcement listing for today
+    try:
+        client = get_bse_client()
+        today = datetime.now(IST).date().strftime("%Y%m%d")
+        r = await client.get(
+            "https://api.bseindia.com/BseIndiaAPI/api/AnnGetData/w",
+            params={
+                "pageno": 1, "strCat": "-1", "strPrevDate": today,
+                "strScrip": "", "strSearch": "P", "strToDate": today,
+                "strType": "C", "subcategory": "-1",
+            },
+            timeout=15,
+        )
+        try:
+            data = r.json()
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            rows = len(data.get("Table") or [])
+            total = 0
+            if data.get("Table1"):
+                total = int(data["Table1"][0].get("ROWCNT", 0) or 0)
+            report["bse"] = {
+                "ok": True, "status": r.status_code, "rows_today": rows,
+                "total_announcements_today": total,
+            }
+        else:
+            body = (r.text or "")[:120]
+            report["bse"] = {
+                "ok": False, "status": r.status_code,
+                "body_preview": body,
+                "reason": (
+                    "'No Record Found!' → IP-level block on this network. "
+                    "Try running locally on a normal ISP."
+                ) if "No Record" in body else "unexpected response",
+            }
+    except Exception as e:
+        report["bse"] = {"ok": False, "error": str(e)[:200]}
+
+    # NSE — hit market status via warmed session
+    try:
+        session = get_nse_session()
+        r = await session.get(
+            "https://www.nseindia.com/api/marketStatus", timeout=15
+        )
+        report["nse"] = {"ok": r.status_code == 200, "status": r.status_code}
+        if r.status_code != 200:
+            report["nse"]["reason"] = (
+                f"HTTP {r.status_code} → NSE is blocking this network. "
+                "Run locally to fix."
+            )
+    except Exception as e:
+        report["nse"] = {"ok": False, "error": str(e)[:200]}
+
+    # Aggregate hint
+    if not report["bse"].get("ok") and not report["nse"].get("ok"):
+        report["hint"] = (
+            "Both BSE and NSE are unreachable. This almost always means "
+            "the host's IP is blocked (typical for cloud data-centers). "
+            "Run the app on a home/office broadband and it will start "
+            "returning real data. The scan pipeline itself is fine."
+        )
+    elif not report["bse"].get("ok"):
+        report["hint"] = "BSE is unreachable from this network."
+    elif not report["nse"].get("ok"):
+        report["hint"] = "NSE is unreachable from this network."
+    else:
+        report["hint"] = "All good — real BSE and NSE filings are reachable."
+    return report
+
