@@ -112,11 +112,19 @@ export default function Watchlist() {
           {lists.map((l) => {
             const on = l.id === activeId;
             return (
-              <button
+              <div
                 key={l.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => setActiveId(l.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveId(l.id);
+                  }
+                }}
                 className={
-                  "flex items-center justify-between gap-2 px-3 h-10 rounded-sm border text-sm transition-colors duration-150 " +
+                  "flex items-center justify-between gap-2 px-3 h-10 rounded-sm border text-sm transition-colors duration-150 cursor-pointer focus:outline-none focus:ring-1 focus:ring-zinc-400 " +
                   (on
                     ? "bg-zinc-900 border-zinc-700 text-white"
                     : "border-zinc-800 text-zinc-300 hover:bg-zinc-900 hover:text-white")
@@ -143,7 +151,7 @@ export default function Watchlist() {
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </span>
-              </button>
+              </div>
             );
           })}
         </div>

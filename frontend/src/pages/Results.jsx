@@ -69,11 +69,19 @@ export default function Results({ refreshKey }) {
             const stat =
               s.status === "completed" ? "match" : s.status === "error" ? "alert" : "default";
             return (
-              <button
+              <div
                 key={s.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => setActiveId(s.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveId(s.id);
+                  }
+                }}
                 className={cn(
-                  "text-left border rounded-sm px-3 py-2.5 transition-colors duration-150",
+                  "text-left border rounded-sm px-3 py-2.5 transition-colors duration-150 cursor-pointer focus:outline-none focus:ring-1 focus:ring-zinc-400",
                   on
                     ? "bg-zinc-900 border-zinc-700"
                     : "border-zinc-800 hover:bg-zinc-900/60",
@@ -101,7 +109,7 @@ export default function Results({ refreshKey }) {
                   <span className="text-zinc-600">·</span>
                   <span>{s.status}</span>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
