@@ -29,7 +29,8 @@ Single-user retail investor / research analyst who wants to find corporate actio
 - Watchlist highlighting on match rows (yellow star + left-border + tags).
 - Real BSE + NSE Insider scrapers with Playwright cookie warm-up fallback for NSE.
 - `POST /api/dev/seed-demo?source=BSE|NSE_INSIDER` for testing without upstream.
-- 20/20 backend pytest tests pass. 13/13 UI flows validated.
+- **Scheduled scans (2026-07-10 update)**: daily at fixed IST time. Full CRUD (`/api/schedules`). Background asyncio scheduler loop ticks every 30s. Manual `POST /api/schedules/{id}/run-now` reuses the same scan pipeline. UI: Schedules panel inside the Scans tab (kept 3-tab structure). Toggle enable/pause, edit, delete, run-now with per-card status pill and next-run in IST. Concurrency guarded (only one scan runs at a time).
+- 33/33 backend tests pass. All UI flows validated.
 
 ## Environment note
 BSE (`api.bseindia.com`) and NSE (`www.nseindia.com/api/*`) block this Emergent
