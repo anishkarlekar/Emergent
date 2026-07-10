@@ -9,7 +9,6 @@ from typing import Callable, Dict, List, Optional
 
 from . import bse as bse_mod
 from . import nse as nse_mod
-from .bse import fetch_pdf_text
 from .http_client import get_bse_client
 
 log = logging.getLogger("scanner.engine")
@@ -88,7 +87,7 @@ async def _process_one(ctx: ScanContext, raw: dict, patterns, pdf_sem: asyncio.S
         async with pdf_sem:
             if ctx.cancelled.is_set():
                 return None
-            text = await fetch_pdf_text(norm["pdf_url"], get_bse_client())
+            text = await bse_mod.fetch_pdf_text(norm["pdf_url"], get_bse_client())
         if text:
             hits, snippet = _match_all(text, patterns)
 
