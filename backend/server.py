@@ -203,6 +203,12 @@ async def auth_session(body: SessionExchangeIn, request: Request, response: Resp
     user_data = await exchange_session_id(body.session_id)
     user, token, expires_at = await upsert_user_and_session(db, user_data)
     await _ensure_user_defaults(db, user["user_id"])
+    # Adaptive cookie flags: SameSite=None+Secure over HTTPS (production preview),
+    # SameSite=Lax without Secure over plain HTTP (local dev on localhost).
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
     response.set_cookie(
         key="session_token",
         value=token,
@@ -210,8 +216,8 @@ async def auth_session(body: SessionExchangeIn, request: Request, response: Resp
         expires=int(expires_at.timestamp()),
         path="/",
         httponly=True,
-        secure=True,
-        samesite="none",
+        secure=is_https,
+        samesite="none" if is_https else "lax",
     )
     return {"user": {"user_id": user["user_id"], "email": user["email"], "name": user["name"], "picture": user.get("picture")}}
 
@@ -232,7 +238,16 @@ async def auth_logout(request: Request, response: Response):
             token = auth_hdr.split(" ", 1)[1].strip()
     if token:
         await db.user_sessions.delete_many({"session_token": token})
-    response.delete_cookie("session_token", path="/", samesite="none", secure=True)
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    response.delete_cookie(
+        "session_token",
+        path="/",
+        samesite="none" if is_https else "lax",
+        secure=is_https,
+    )
     return {"ok": True}
 
 
