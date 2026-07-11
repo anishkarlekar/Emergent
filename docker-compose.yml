@@ -1,0 +1,41 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: financolead-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - financolead_mongo_data:/data/db
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: financolead-backend
+    restart: unless-stopped
+    depends_on:
+      - mongo
+    ports:
+      - "8001:8001"
+    environment:
+      MONGO_URL: mongodb://mongo:27017
+      DB_NAME: filings_scanner
+      CORS_ORIGINS: "*"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: financolead-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+    environment:
+      REACT_APP_BACKEND_URL: http://localhost:8001
+      WDS_SOCKET_PORT: "0"
+
+volumes:
+  financolead_mongo_data:
